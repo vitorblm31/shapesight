@@ -21,6 +21,9 @@
   .kpis strong { display:block; font-size:28px; font-variant-numeric:tabular-nums }
   canvas { width:100%; display:block }
   input[type=range] { flex:1; accent-color:var(--accent) }
+  #phase { border:1px solid var(--line); border-radius:99px; padding:6px 14px; font-weight:600 }
+  .legend { color:var(--muted); font-size:12px; display:flex; gap:16px; flex-wrap:wrap; margin-top:8px }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px }
   #clock { font-variant-numeric:tabular-nums; color:var(--muted) }
 </style>
 </head>
@@ -28,27 +31,38 @@
 <main>
   <header>
     <h1>Shape<span>Sight</span></h1>
+    <span id="phase"></span>
     <div><button data-team="home">Mandante</button> <button data-team="away">Visitante</button></div>
   </header>
   <section class="kpis">
-    <div class="card"><small>Altura da linha</small><strong id="line_height"></strong></div>
+    <div class="card"><small>Altura da defesa</small><strong id="defense_height"></strong></div>
+    <div class="card"><small>Desalinhamento</small><strong id="misalignment"></strong></div>
+    <div class="card"><small>Última linha</small><strong id="line_height"></strong></div>
     <div class="card"><small>Largura</small><strong id="width"></strong></div>
     <div class="card"><small>Profundidade</small><strong id="depth"></strong></div>
     <div class="card"><small>Área ocupada</small><strong id="area"></strong></div>
   </section>
-  <div class="card"><canvas id="pitch"></canvas></div>
+  <div class="card"><canvas id="pitch"></canvas>
+    <div class="legend"><span><i style="background:#ffd166"></i>Defensores (fixos). A linha tracejada é a altura média deles</span></div>
+  </div>
   <div class="controls">
     <button id="play">▶ Reproduzir</button>
     <input id="slider" type="range" min="0" value="0">
     <span id="clock"></span>
   </div>
-  <div class="card"><h2>Altura da linha no lance (m)</h2><canvas id="chart"></canvas></div>
+  <div class="card"><h2>Altura da defesa no lance (m)</h2><canvas id="chart"></canvas>
+    <div class="legend">
+      <span><i style="background:#2ecc71"></i>Com a bola</span><span><i style="background:#ff9f43"></i>Sem a bola</span>
+      <span><i style="background:#a66cff"></i>Bola parada</span><span><i style="background:#8b95b3"></i>Jogo parado</span>
+    </div></div>
 </main>
 <script>
 const D = __DATA__;
 const [L, W] = D.pitch, N = D.time.length;
 const $ = id => document.getElementById(id);
 const color = name => getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim();
+const PHASES = { com_bola:["Com a bola","#2ecc71"], sem_bola:["Sem a bola","#ff9f43"],
+                 bola_parada:["Bola parada","#a66cff"], jogo_parado:["Jogo parado","#8b95b3"] };
 let focus = "home", i = 0, playing = false, last = 0;
 
 function setup(canvas, ratio) {
@@ -89,17 +103,27 @@ function drawPitch() {
     c.beginPath(); hull(out).forEach((p, k) => c[k ? "lineTo" : "moveTo"](X(p[0]), Y(p[1]))); c.closePath();
     c.fillStyle = color(focus) + "33"; c.strokeStyle = color(focus); c.fill(); c.stroke();
   }
-  const h = team.metrics.line_height[i];
+  const h = team.metrics.defense_height[i];
   if (h !== null) {
     const x = team.flipped ? L - h : h;
     c.setLineDash([8, 6]); c.lineWidth = 2.5; c.strokeStyle = color(focus);
     c.beginPath(); c.moveTo(X(x), Y(0)); c.lineTo(X(x), Y(W)); c.stroke(); c.setLineDash([]);
+  }
+  const back = team.defenders[i].map(k => team.positions[i][k]);
+  if (back.length > 1) {
+    c.strokeStyle = "#ffd166"; c.lineWidth = 3; c.beginPath();
+    [...back].sort((a, b) => a[1] - b[1]).forEach((p, k) => c[k ? "lineTo" : "moveTo"](X(p[0]), Y(p[1])));
+    c.stroke();
   }
   for (const side of ["home", "away"]) {
     D.teams[side].positions[i].forEach((p, k) => {
       if (p[0] === null) return;
       c.beginPath(); c.arc(X(p[0]), Y(p[1]), 1.35 * s, 0, 7);
       c.fillStyle = color(side); c.fill(); c.lineWidth = 1.5; c.strokeStyle = "#fff"; c.stroke();
+      if (side === focus && back.includes(p)) {
+        c.beginPath(); c.arc(X(p[0]), Y(p[1]), 1.9 * s, 0, 7);
+        c.lineWidth = 3; c.strokeStyle = "#ffd166"; c.stroke();
+      }
       c.fillStyle = "#fff"; c.font = `600 ${1.4*s}px Segoe UI, sans-serif`;
       c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(D.teams[side].numbers[k], X(p[0]), Y(p[1]));
     });
@@ -113,11 +137,14 @@ function drawPitch() {
 
 function drawChart() {
   const [c, w, h] = setup($("chart"), .18);
-  const v = D.teams[focus].metrics.line_height, ok = v.filter(x => x !== null);
+  const v = D.teams[focus].metrics.defense_height, ok = v.filter(x => x !== null);
   const min = Math.floor(Math.min(...ok) - 2), max = Math.ceil(Math.max(...ok) + 2);
   const X = k => 40 + k / (N - 1) * (w - 48), Y = x => h - 8 - (x - min) / (max - min) * (h - 20);
   c.fillStyle = color("muted"); c.font = "11px Segoe UI, sans-serif";
   c.fillText(max, 4, 14); c.fillText(min, 4, h - 6);
+  D.teams[focus].phase.forEach((ph, k) => {
+    c.fillStyle = PHASES[ph][1] + "2e"; c.fillRect(X(k), 4, (w - 48) / (N - 1) + .6, h - 8);
+  });
   c.strokeStyle = color(focus); c.lineWidth = 2; c.beginPath();
   v.forEach((x, k) => { if (x !== null) c[k && v[k-1] !== null ? "lineTo" : "moveTo"](X(k), Y(x)); });
   c.stroke();
@@ -127,10 +154,12 @@ function drawChart() {
 function render() {
   document.documentElement.style.setProperty("--accent", `var(--${focus})`);
   document.querySelectorAll("[data-team]").forEach(b => b.classList.toggle("on", b.dataset.team === focus));
-  for (const [key, unit] of [["line_height","m"],["width","m"],["depth","m"],["area","m²"]]) {
+  for (const [key, unit] of [["defense_height","m"],["misalignment","m"],["line_height","m"],["width","m"],["depth","m"],["area","m²"]]) {
     const v = D.teams[focus].metrics[key][i];
     $(key).textContent = v === null ? "–" : `${v.toFixed(key === "area" ? 0 : 1)} ${unit}`;
   }
+  const [label, tone] = PHASES[D.teams[focus].phase[i]];
+  $("phase").textContent = label; $("phase").style.color = tone; $("phase").style.borderColor = tone;
   const t = D.time[i];
   $("clock").textContent = `${String(Math.floor(t/60)).padStart(2,"0")}:${(t%60).toFixed(1).padStart(4,"0")}`;
   $("slider").value = i;
