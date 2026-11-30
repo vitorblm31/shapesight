@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShapeSight</title>
+<style>
+  :root { --bg:#0b1020; --card:#141b2f; --line:#26304d; --text:#e8ecf6; --muted:#8b95b3;
+          --home:#ff5a6e; --away:#3fa9ff; --accent:var(--home); }
+  * { box-sizing:border-box; margin:0 }
+  body { background:var(--bg); color:var(--text); font:14px/1.4 "Segoe UI",system-ui,sans-serif; padding:24px }
+  main { max-width:1100px; margin:auto; display:grid; gap:14px }
+  header, .controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+  header { justify-content:space-between }
+  h1 { font-size:22px; letter-spacing:.5px } h1 span { color:var(--accent) }
+  button { background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 14px; cursor:pointer }
+  button.on { border-color:var(--accent); color:var(--accent) }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:14px }
+  .kpis small, h2 { color:var(--muted); font-size:12px; font-weight:500; text-transform:uppercase; letter-spacing:.8px }
+  .kpis strong { display:block; font-size:28px; font-variant-numeric:tabular-nums }
+  canvas { width:100%; display:block }
+  input[type=range] { flex:1; accent-color:var(--accent) }
+  #clock { font-variant-numeric:tabular-nums; color:var(--muted) }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Shape<span>Sight</span></h1>
+    <div><button data-team="home">Mandante</button> <button data-team="away">Visitante</button></div>
+  </header>
+  <section class="kpis">
+    <div class="card"><small>Altura da linha</small><strong id="line_height"></strong></div>
+    <div class="card"><small>Largura</small><strong id="width"></strong></div>
+    <div class="card"><small>Profundidade</small><strong id="depth"></strong></div>
+    <div class="card"><small>Área ocupada</small><strong id="area"></strong></div>
+  </section>
+  <div class="card"><canvas id="pitch"></canvas></div>
+  <div class="controls">
+    <button id="play">▶ Reproduzir</button>
+    <input id="slider" type="range" min="0" value="0">
+    <span id="clock"></span>
+  </div>
+  <div class="card"><h2>Altura da linha no lance (m)</h2><canvas id="chart"></canvas></div>
+</main>
+<script>
+const D = __DATA__;
+const [L, W] = D.pitch, N = D.time.length;
+const $ = id => document.getElementById(id);
+const color = name => getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim();
+let focus = "home", i = 0, playing = false, last = 0;
+
+function setup(canvas, ratio) {
+  const w = canvas.clientWidth, h = w * ratio, dpr = devicePixelRatio || 1;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const c = canvas.getContext("2d"); c.scale(dpr, dpr);
+  return [c, w, h];
+}
+
+// Envoltória convexa (monotone chain)
+function hull(points) {
+  const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]);
+  const half = list => { const h = []; for (const q of list) {
+    while (h.length > 1 && cross(h[h.length-2], h[h.length-1], q) <= 0) h.pop(); h.push(q); }
+    h.pop(); return h; };
+  return half(p).concat(half([...p].reverse()));
+}
+
+function drawPitch() {
+  const [c, w] = setup($("pitch"), (W + 6) / (L + 6));
+  const s = w / (L + 6), X = x => (x + 3) * s, Y = y => (y + 3) * s;
+  for (let k = 0; k < 14; k++) {
+    c.fillStyle = k % 2 ? "#10291f" : "#12301f";
+    c.fillRect(X(k * L / 14), Y(0), L / 14 * s + 1, W * s);
+  }
+  c.strokeStyle = "rgba(255,255,255,.35)"; c.lineWidth = 1.5;
+  const rect = (x, y, a, b) => c.strokeRect(X(x), Y(y), a * s, b * s);
+  rect(0, 0, L, W);
+  rect(0, (W-40.32)/2, 16.5, 40.32); rect(L-16.5, (W-40.32)/2, 16.5, 40.32);
+  rect(0, (W-18.32)/2, 5.5, 18.32);  rect(L-5.5, (W-18.32)/2, 5.5, 18.32);
+  c.beginPath(); c.moveTo(X(L/2), Y(0)); c.lineTo(X(L/2), Y(W)); c.stroke();
+  c.beginPath(); c.arc(X(L/2), Y(W/2), 9.15 * s, 0, 7); c.stroke();
+
+  const team = D.teams[focus];
+  const out = team.positions[i].filter((p, k) => k !== team.goalkeeper && p[0] !== null);
+  if (out.length > 2) {
+    c.beginPath(); hull(out).forEach((p, k) => c[k ? "lineTo" : "moveTo"](X(p[0]), Y(p[1]))); c.closePath();
+    c.fillStyle = color(focus) + "33"; c.strokeStyle = color(focus); c.fill(); c.stroke();
+  }
+  const h = team.metrics.line_height[i];
+  if (h !== null) {
+    const x = team.flipped ? L - h : h;
+    c.setLineDash([8, 6]); c.lineWidth = 2.5; c.strokeStyle = color(focus);
+    c.beginPath(); c.moveTo(X(x), Y(0)); c.lineTo(X(x), Y(W)); c.stroke(); c.setLineDash([]);
+  }
+  for (const side of ["home", "away"]) {
+    D.teams[side].positions[i].forEach((p, k) => {
+      if (p[0] === null) return;
+      c.beginPath(); c.arc(X(p[0]), Y(p[1]), 1.35 * s, 0, 7);
+      c.fillStyle = color(side); c.fill(); c.lineWidth = 1.5; c.strokeStyle = "#fff"; c.stroke();
+      c.fillStyle = "#fff"; c.font = `600 ${1.4*s}px Segoe UI, sans-serif`;
+      c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(D.teams[side].numbers[k], X(p[0]), Y(p[1]));
+    });
+  }
+  const b = D.ball[i];
+  if (b[0] !== null) {
+    c.beginPath(); c.arc(X(b[0]), Y(b[1]), .75 * s, 0, 7);
+    c.fillStyle = "#ffe45c"; c.fill(); c.strokeStyle = "#000"; c.stroke();
+  }
+}
+
+function drawChart() {
+  const [c, w, h] = setup($("chart"), .18);
+  const v = D.teams[focus].metrics.line_height, ok = v.filter(x => x !== null);
+  const min = Math.floor(Math.min(...ok) - 2), max = Math.ceil(Math.max(...ok) + 2);
+  const X = k => 40 + k / (N - 1) * (w - 48), Y = x => h - 8 - (x - min) / (max - min) * (h - 20);
+  c.fillStyle = color("muted"); c.font = "11px Segoe UI, sans-serif";
+  c.fillText(max, 4, 14); c.fillText(min, 4, h - 6);
+  c.strokeStyle = color(focus); c.lineWidth = 2; c.beginPath();
+  v.forEach((x, k) => { if (x !== null) c[k && v[k-1] !== null ? "lineTo" : "moveTo"](X(k), Y(x)); });
+  c.stroke();
+  c.strokeStyle = color("text"); c.lineWidth = 1; c.beginPath(); c.moveTo(X(i), 4); c.lineTo(X(i), h - 4); c.stroke();
+}
+
+function render() {
+  document.documentElement.style.setProperty("--accent", `var(--${focus})`);
+  document.querySelectorAll("[data-team]").forEach(b => b.classList.toggle("on", b.dataset.team === focus));
+  for (const [key, unit] of [["line_height","m"],["width","m"],["depth","m"],["area","m²"]]) {
+    const v = D.teams[focus].metrics[key][i];
+    $(key).textContent = v === null ? "–" : `${v.toFixed(key === "area" ? 0 : 1)} ${unit}`;
+  }
+  const t = D.time[i];
+  $("clock").textContent = `${String(Math.floor(t/60)).padStart(2,"0")}:${(t%60).toFixed(1).padStart(4,"0")}`;
+  $("slider").value = i;
+  drawPitch(); drawChart();
+}
+
+function loop(now) {
+  if (!playing) return;
+  if (now - last >= 1000 / D.fps) { last = now; i = (i + 1) % N; render(); }
+  requestAnimationFrame(loop);
+}
+
+$("slider").max = N - 1;
+$("slider").oninput = e => { i = +e.target.value; render(); };
+$("play").onclick = () => {
+  playing = !playing; $("play").textContent = playing ? "❚❚ Pausar" : "▶ Reproduzir";
+  if (playing) requestAnimationFrame(loop);
+};
+document.querySelectorAll("[data-team]").forEach(b => b.onclick = () => { focus = b.dataset.team; render(); });
+addEventListener("resize", render);
+render();
+</script>
+</body>
+</html>
